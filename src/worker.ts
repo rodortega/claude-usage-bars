@@ -313,8 +313,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   /**
    * Compares the account selected in Orca with the account each running session uses.
-   * Green blinking: every session runs on the selected account. Red blinking: at least one
-   * still runs on an earlier account and keeps it until a new session is created.
+   * Green blinking: at least one session runs on the selected account. Red blinking: every
+   * running session is still on an earlier account until a new session is created.
    */
   async function refreshSync(): Promise<void> {
     try {
@@ -331,20 +331,19 @@ export default function activate(orca: OrcaWorkerApi): void {
           text: 'no session',
           tooltip: `No Claude session running. New sessions will use ${current.label}.`
         }
-      } else if (stale.length === 0) {
+      } else if (fresh.length > 0) {
+        const older = stale.length ? ` ${stale.length} older session(s) still on a previous account: ${stale.map((x) => `${where(x)} (${label(x.accountKey)})`).join(', ')}.` : ''
         sync = {
           tone: 'success',
           text: `in use ×${fresh.length}`,
-          tooltip: `${current.label} is in use by ${fresh.length} running session(s): ${fresh.map(where).join(', ')}`
+          tooltip: `${current.label} is in use by ${fresh.length} session(s): ${fresh.map(where).join(', ')}.${older}`
         }
       } else {
         const old = stale.map((x) => `${where(x)} on ${label(x.accountKey)}`).join(', ')
         sync = {
           tone: 'danger',
           text: `old ×${stale.length}`,
-          tooltip: `Selected ${current.label}, but still on an earlier account: ${old}. Create a new session to switch.${
-            fresh.length ? ` ${fresh.length} on the selected account.` : ''
-          }`
+          tooltip: `Selected ${current.label}, but every running session is still on an earlier account: ${old}. Create a new session to use it.`
         }
       }
     } catch (e) {

@@ -29,8 +29,8 @@ Orca's built-in usage display only shows numbers. This plugin adds a bar per win
 
   | Indicator | Meaning |
   | --------- | ------- |
-  | green, blinking `● in use ×N` | every running session uses the selected account |
-  | red, blinking `● old ×N` | N sessions still run on an earlier account; create a new session to apply the selected one |
+  | green, blinking `● in use ×N` | N running sessions use the selected account (older sessions on a previous account are listed on hover) |
+  | red, blinking `● old ×N` | no running session uses the selected account yet; all N are still on an earlier one, so create a new session |
   | steady grey `● no session` | nothing running; the next session will use the selected account |
 
   Hover for which project is on which account. It rechecks every 5 seconds and right after you switch.
