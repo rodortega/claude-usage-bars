@@ -341,7 +341,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const old = stale.map((x) => `${where(x)} on ${label(x.accountKey)}`).join(', ')
         sync = {
           tone: 'danger',
-          text: `old account ×${stale.length}`,
+          text: `old ×${stale.length}`,
           tooltip: `Selected ${current.label}, but still on an earlier account: ${old}. Create a new session to switch.${
             fresh.length ? ` ${fresh.length} on the selected account.` : ''
           }`
