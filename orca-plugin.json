@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "claude-usage-bars",
   "name": "Claude Usage Bars",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Shows Claude 5h and 7d usage as bars in the status bar, with reset times on hover.",
   "engines": {
     "orca": ">=1.4.248"
@@ -28,13 +28,6 @@
         "text": "Claude \u2026",
         "tooltip": "Claude account (loading)",
         "command": "usage.switch"
-      },
-      {
-        "id": "sync",
-        "icon": "agent",
-        "text": "\u25cf \u2026",
-        "tooltip": "Claude sessions (loading)",
-        "command": "usage.refresh"
       },
       {
         "id": "five",
