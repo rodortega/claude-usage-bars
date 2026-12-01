@@ -1,6 +1,7 @@
 // Draws Claude 5h / 7d usage as bars in Orca's status bar.
 // Follows the Claude account Orca currently uses (click the account item to switch it), reads its Claude Code OAuth token from
 // the macOS Keychain and asks Anthropic's usage endpoint for the current windows.
+// A blinking indicator shows whether running sessions use the selected account (green) or still an earlier one (red).
 // The token is only ever sent to api.anthropic.com.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -13,6 +14,8 @@ const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 const POLL_MS = 5 * 60 * 1000
 const MAX_BACKOFF_MS = 30 * 60 * 1000
 const BAR_WIDTH = 8
+const SYNC_MS = 5_000
+const BLINK_MS = 1_000
 
 type Window = { utilization: number | null; resets_at: string | null } | null
 type Usage = {
@@ -84,6 +87,62 @@ async function listAccounts(): Promise<Account[]> {
 /** Makes Orca use this account for new agent launches (running agents keep theirs). */
 async function selectAccount(key: string): Promise<void> {
   await run(ORCA_CLI, ['account', 'select', '--agent', 'claude', '--account', key])
+}
+
+type Session = { pid: number; accountKey: string; cwd: string | null }
+
+/**
+ * Finds the Claude sessions running on this machine and the account each one really uses.
+ * Orca can give every project or session its own account, so the selected account only
+ * applies to sessions launched after the switch; a session started earlier keeps the
+ * `CLAUDE_CONFIG_DIR` it was launched with, which is read from its environment here.
+ */
+async function scanSessions(accounts: Account[]): Promise<Session[]> {
+  let listing = ''
+  try {
+    listing = await run('ps', ['-axww', '-o', 'pid=,command='])
+  } catch {
+    return []
+  }
+  const pids: number[] = []
+  for (const line of listing.split('\n')) {
+    const m = /^\s*(\d+)\s+(\S+)/.exec(line)
+    if (m && m[2].split('/').pop() === 'claude') pids.push(Number(m[1]))
+  }
+  if (pids.length === 0) return []
+  let envs = ''
+  try {
+    envs = await run('ps', ['eww', '-o', 'pid=,command=', '-p', pids.join(',')])
+  } catch {
+    return []
+  }
+  const cwds = await cwdOf(pids)
+  const sessions: Session[] = []
+  for (const line of envs.split('\n')) {
+    const m = /^\s*(\d+)\s/.exec(line)
+    if (!m) continue
+    const pid = Number(m[1])
+    const cfg = /\sCLAUDE_CONFIG_DIR=(.*?)(?=\s[A-Za-z_][A-Za-z0-9_]*=|$)/.exec(line)?.[1]
+    const system = accounts.find((a) => a.configDir === null)
+    const owner = cfg && cfg !== join(homedir(), '.claude') ? accounts.find((a) => a.configDir === cfg) : system
+    sessions.push({ pid, accountKey: owner?.key ?? `other:${cfg}`, cwd: cwds.get(pid) ?? null })
+  }
+  return sessions
+}
+
+async function cwdOf(pids: number[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>()
+  try {
+    const text = await run('lsof', ['-a', '-d', 'cwd', '-Fpn', '-p', pids.join(',')])
+    let pid = 0
+    for (const l of text.split('\n')) {
+      if (l.startsWith('p')) pid = Number(l.slice(1))
+      else if (l.startsWith('n') && pid) out.set(pid, l.slice(1))
+    }
+  } catch {
+    // Working directories are only for the tooltip.
+  }
+  return out
 }
 
 async function readToken(service: string): Promise<string> {
@@ -172,6 +231,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   let timer: ReturnType<typeof setTimeout> | undefined
   let failures = 0
   let stopped = false
+  let syncTimer: ReturnType<typeof setTimeout> | undefined
+  let blinkTimer: ReturnType<typeof setInterval> | undefined
+  let blinkOn = true
+  let sync: { tone: 'success' | 'danger' | 'neutral'; text: string; tooltip: string } = {
+    tone: 'neutral',
+    text: '○ …',
+    tooltip: 'Checking running Claude sessions'
+  }
 
   const show = (id: string, patch: Omit<Parameters<typeof orca.host.call<'statusBar.update'>>[1], 'id'>) =>
     orca.host.call('statusBar.update', { id, ...patch }).catch((e: unknown) => {
@@ -238,6 +305,66 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }
 
+  /** Renders the indicator; the dot alternates between filled and hollow to blink. */
+  function drawSync() {
+    const dot = sync.tone === 'neutral' || blinkOn ? '●' : '○'
+    void show('sync', { text: `${dot} ${sync.text}`, tone: sync.tone, tooltip: sync.tooltip, visible: true })
+  }
+
+  /**
+   * Compares the account selected in Orca with the account each running session uses.
+   * Green blinking: every session runs on the selected account. Red blinking: at least one
+   * still runs on an earlier account and keeps it until a new session is created.
+   */
+  async function refreshSync(): Promise<void> {
+    try {
+      const { all, current } = await currentAccount()
+      await showAccount(all, current)
+      const sessions = await scanSessions(all)
+      const label = (key: string) => all.find((a) => a.key === key)?.label ?? 'another profile'
+      const where = (x: Session) => (x.cwd ? x.cwd.split('/').pop() : `pid ${x.pid}`)
+      const fresh = sessions.filter((x) => x.accountKey === current.key)
+      const stale = sessions.filter((x) => x.accountKey !== current.key)
+      if (sessions.length === 0) {
+        sync = {
+          tone: 'neutral',
+          text: 'no session',
+          tooltip: `No Claude session running. New sessions will use ${current.label}.`
+        }
+      } else if (stale.length === 0) {
+        sync = {
+          tone: 'success',
+          text: `in use ×${fresh.length}`,
+          tooltip: `${current.label} is in use by ${fresh.length} running session(s): ${fresh.map(where).join(', ')}`
+        }
+      } else {
+        const old = stale.map((x) => `${where(x)} on ${label(x.accountKey)}`).join(', ')
+        sync = {
+          tone: 'danger',
+          text: `old account ×${stale.length}`,
+          tooltip: `Selected ${current.label}, but still on an earlier account: ${old}. Create a new session to switch.${
+            fresh.length ? ` ${fresh.length} on the selected account.` : ''
+          }`
+        }
+      }
+    } catch (e) {
+      orca.log(`session scan failed: ${String(e)}`)
+      sync = { tone: 'neutral', text: 'unknown', tooltip: 'Could not check running Claude sessions' }
+    }
+    drawSync()
+  }
+
+  async function syncLoop(): Promise<void> {
+    if (stopped) return
+    await refreshSync()
+    if (!stopped) syncTimer = setTimeout(syncLoop, SYNC_MS)
+  }
+
+  blinkTimer = setInterval(() => {
+    blinkOn = !blinkOn
+    if (sync.tone !== 'neutral') drawSync()
+  }, BLINK_MS)
+
   async function loop(): Promise<void> {
     if (stopped) return
     const next = await refresh()
@@ -252,6 +379,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     await selectAccount(next.key)
     if (timer) clearTimeout(timer)
     await loop()
+    if (syncTimer) clearTimeout(syncTimer)
+    await syncLoop()
     return `Orca now uses ${next.label}`
   })
 
@@ -262,9 +391,12 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   void loop()
+  void syncLoop()
   ;(globalThis as { __claudeUsageStop?: () => void }).__claudeUsageStop = () => {
     stopped = true
     if (timer) clearTimeout(timer)
+    if (syncTimer) clearTimeout(syncTimer)
+    if (blinkTimer) clearInterval(blinkTimer)
   }
 }
 

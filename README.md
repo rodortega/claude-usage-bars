@@ -25,6 +25,15 @@ Orca's built-in usage display only shows numbers. This plugin adds a bar per win
 - **Polite polling**: one request every 5 minutes, backing off up to 30 minutes after a failure or a 429.
 - **Account item** showing the email Orca is using. Click it to switch Orca itself to the next Claude account (it cycles through every account, then back to the first). This runs `orca account select`, so it applies to new agent launches, exactly like picking an account in Orca; agents already running keep their account. The bars update right away.
 - **Follows your active Orca account.** If you use several Claude accounts in Orca, the bars show the one Orca currently uses. With no managed account active it falls back to the default `~/.claude` login.
+- **Session indicator** (blinking `●`). Orca lets each project or session run on a different Claude account, and a switch only applies to sessions launched afterwards. The plugin reads the account each running Claude session was launched with and compares it to the selected one:
+
+  | Indicator | Meaning |
+  | --------- | ------- |
+  | green, blinking `● in use ×N` | every running session uses the selected account |
+  | red, blinking `● old account ×N` | N sessions still run on an earlier account; create a new session to apply the selected one |
+  | steady grey `● no session` | nothing running; the next session will use the selected account |
+
+  Hover for which project is on which account. It rechecks every 5 seconds and right after you switch.
 - A window whose reset time has already passed shows as 0%.
 
 ## Requirements
@@ -55,7 +64,7 @@ If `orca` is not on your PATH, use the binary inside the app:
 /Applications/Orca.app/Contents/Resources/bin/orca plugin dev load .
 ```
 
-Three items (the account email, `5h` and `7d`) then appear in the status bar. Because it is a development plugin, Orca reloads it whenever you edit the files.
+Four items (the account email, the session indicator, `5h` and `7d`) then appear in the status bar. Because it is a development plugin, Orca reloads it whenever you edit the files.
 
 To remove it:
 
@@ -65,8 +74,9 @@ orca plugin dev unload .
 
 ## What it accesses
 
-This is a `trusted-worker` plugin: it runs its own Node.js process with your user account's access to the machine, which is why Orca asks for explicit approval. In practice it does only two things:
+This is a `trusted-worker` plugin: it runs its own Node.js process with your user account's access to the machine, which is why Orca asks for explicit approval. In practice it does only these things:
 
+0. Lists running `claude` processes (`ps`, `lsof` for their working directory) and reads each one's `CLAUDE_CONFIG_DIR` to see which account it uses. Nothing from this is sent anywhere.
 1. Asks Orca which Claude account is active (`orca account list`), then runs `security find-generic-password -s "Claude Code-credentials[-<hash>]" -w` to read that account's Claude Code OAuth token from the Keychain.
 2. Sends that token to `https://api.anthropic.com/api/oauth/usage` to read your current usage windows.
 
@@ -92,6 +102,8 @@ There is no settings UI yet. To change behavior, edit the constants at the top o
 | `POLL_MS`      | 5 min   | Time between usage requests          |
 | `MAX_BACKOFF_MS` | 30 min | Longest wait after repeated failures |
 | `BAR_WIDTH`    | 8       | Number of segments in each bar       |
+| `SYNC_MS`      | 5 s     | Time between running-session checks  |
+| `BLINK_MS`     | 1 s     | Blink speed of the session indicator |
 
 The color thresholds are in the `tone()` function (`>= 50` orange, `>= 80` red).
 
