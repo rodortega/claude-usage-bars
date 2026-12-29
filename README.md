@@ -21,17 +21,17 @@ Orca's built-in usage display only shows numbers. This plugin adds a bar per win
 
 - **Reset countdown** in the bar itself (`3h 15m`, `2d 4h`).
 - **Details on hover**: percentage, time until reset with the clock time, last update time, and the weekly Opus and Sonnet numbers when your account has them.
-- **Click to refresh** either item.
+- **Click to refresh** any item.
 - **Polite polling**: one request every 5 minutes, backing off up to 30 minutes after a failure or a 429.
-- **Account item** showing the email Orca is using. Click it to switch Orca itself to the next Claude account (it cycles through every account, then back to the first). This runs `orca account select`, so it applies to new agent launches, exactly like picking an account in Orca; agents already running keep their account. The bars update right away.
+- **Account item** showing the email Orca is using. It is display only: clicking it re-reads the selected account from Orca and refreshes the bars. Switch accounts in Orca itself.
 - **Follows your active Orca account.** If you use several Claude accounts in Orca, the bars show the one Orca currently uses. With no managed account active it falls back to the default `~/.claude` login.
 - A window whose reset time has already passed shows as 0%.
 
 ## Requirements
 
-- macOS (the Claude login is read from the macOS Keychain).
+- macOS (the Claude login is read from the Keychain), or Windows/Linux (read from `<config dir>/.credentials.json`).
 - Orca 1.4.248 or later.
-- Claude Code installed and logged in on this machine, so the `Claude Code-credentials` Keychain entry exists.
+- Claude Code installed and logged in on this machine, so its login exists.
 
 ## Install
 
@@ -67,7 +67,7 @@ orca plugin dev unload .
 
 This is a `trusted-worker` plugin: it runs its own Node.js process with your user account's access to the machine, which is why Orca asks for explicit approval. In practice it does only two things:
 
-1. Asks Orca which Claude account is active (`orca account list`), then runs `security find-generic-password -s "Claude Code-credentials[-<hash>]" -w` to read that account's Claude Code OAuth token from the Keychain.
+1. Asks Orca which Claude account is active (`orca account list`), then reads that account's Claude Code OAuth token: from the Keychain on macOS (`security find-generic-password`), from `.credentials.json` elsewhere.
 2. Sends that token to `https://api.anthropic.com/api/oauth/usage` to read your current usage windows.
 
 The token is held in memory for the request and is never written to disk, logged, or sent anywhere else. There is no telemetry. The whole plugin is one file, [`src/worker.ts`](src/worker.ts), so you can read it before approving.
@@ -79,7 +79,7 @@ The token is held in memory for the request and is never written to disk, logged
 3. The worker draws an 8-segment bar for each window and pushes it to the status bar with `statusBar.update`.
 4. If a request fails, the items turn orange and the tooltip says why. The plugin retries with a growing delay.
 
-The bundled `orca` CLI is expected at `/Applications/Orca.app/Contents/Resources/bin/orca`; set `ORCA_CLI` to point elsewhere.
+The `orca` CLI is expected at `/Applications/Orca.app/Contents/Resources/bin/orca` on macOS and on your PATH elsewhere; set `ORCA_CLI` to point elsewhere.
 
 Orca limits status bar text to 64 characters and gives each item a single color. That is why the two windows are separate items rather than one combined string.
 
@@ -106,7 +106,6 @@ The color thresholds are in the `tone()` function (`>= 50` orange, `>= 80` red).
 ## Caveats
 
 - The usage endpoint is not a documented public API. Anthropic may change or remove it, which would break this plugin.
-- macOS only. Reading the token on other platforms is not implemented.
 
 ## Development
 

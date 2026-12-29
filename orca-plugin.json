@@ -15,10 +15,6 @@
       {
         "id": "usage.refresh",
         "title": "Claude Usage: Refresh now"
-      },
-      {
-        "id": "usage.switch",
-        "title": "Claude Usage: Switch Orca to next Claude account"
       }
     ],
     "statusBarItems": [
@@ -27,7 +23,7 @@
         "icon": "agent",
         "text": "Claude \u2026",
         "tooltip": "Claude account (loading)",
-        "command": "usage.switch"
+        "command": "usage.refresh"
       },
       {
         "id": "five",

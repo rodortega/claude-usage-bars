@@ -1,6 +1,6 @@
 // Draws Claude 5h / 7d usage as bars in Orca's status bar.
-// Follows the Claude account Orca currently uses (click the account item to switch it), reads its Claude Code OAuth token from
-// the macOS Keychain and asks Anthropic's usage endpoint for the current windows.
+// Follows the Claude account Orca currently uses (it never switches it), reads its Claude Code OAuth token from
+// the macOS Keychain (`.credentials.json` elsewhere) and asks Anthropic's usage endpoint for the current windows.
 // The token is only ever sent to api.anthropic.com.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -26,7 +26,7 @@ const DEFAULT_SERVICE = 'Claude Code-credentials'
 
 function run(cmd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: 10_000, maxBuffer: 1 << 20 }, (err, stdout) =>
+    execFile(cmd, args, { shell: process.platform === 'win32', timeout: 10_000, maxBuffer: 1 << 20 }, (err, stdout) =>
       err ? reject(err) : resolve(stdout)
     )
   })
@@ -42,10 +42,11 @@ async function labelFor(configDir: string | null): Promise<string> {
   } catch {
     // No label available.
   }
-  return configDir ? `profile ${configDir.split('/').slice(-2, -1)[0].slice(0, 8)}` : 'default login'
+  return configDir ? `profile ${configDir.split(/[\\/]/).slice(-2, -1)[0].slice(0, 8)}` : 'default login'
 }
 
-const ORCA_CLI = process.env.ORCA_CLI ?? '/Applications/Orca.app/Contents/Resources/bin/orca'
+const ORCA_CLI = process.env.ORCA_CLI ??
+  (process.platform === 'win32' ? 'orca' : '/Applications/Orca.app/Contents/Resources/bin/orca')
 
 /**
  * Asks Orca for its managed Claude accounts (`orca account list`) plus the default login
@@ -53,13 +54,22 @@ const ORCA_CLI = process.env.ORCA_CLI ?? '/Applications/Orca.app/Contents/Resour
  * stores each login in a Keychain entry named `Claude Code-credentials-<sha256(dir)[0:8]>`.
  */
 async function listAccounts(): Promise<Account[]> {
-  let claude: { accounts?: { id?: unknown; email?: unknown; home?: unknown }[]; activeAccountId?: unknown } = {}
-  try {
-    claude = JSON.parse(await run(ORCA_CLI, ['account', 'list', '--json']))?.result?.claude ?? {}
-  } catch {
-    // Orca's CLI is unreachable: only the default login is offered.
+  let claude: {
+    accounts?: { id?: unknown; email?: unknown; home?: unknown }[]
+    activeAccountId?: unknown
+    activeAccountIdsByRuntime?: { host?: unknown }
+    systemDefaultEmail?: unknown
   }
-  const activeId = typeof claude.activeAccountId === 'string' ? claude.activeAccountId : null
+  try {
+    claude = JSON.parse(await run(ORCA_CLI, ['account', 'list', '--json'])).result.claude
+    if (!claude) throw new Error('no claude section')
+  } catch {
+    // Guessing the default login here could show the wrong account.
+    throw new Error('Could not ask Orca which account is in use')
+  }
+  // Newer Orca tracks the selection per runtime; this worker reads the host's logins.
+  const selected = claude.activeAccountIdsByRuntime ? claude.activeAccountIdsByRuntime.host : claude.activeAccountId
+  const activeId = typeof selected === 'string' ? selected : null
   const accounts: Account[] = []
   for (const a of claude.accounts ?? []) {
     if (typeof a.id !== 'string' || typeof a.home !== 'string') continue
@@ -75,23 +85,26 @@ async function listAccounts(): Promise<Account[]> {
     key: 'system',
     service: DEFAULT_SERVICE,
     configDir: null,
-    label: await labelFor(null),
+    label:
+      typeof claude.systemDefaultEmail === 'string' && claude.systemDefaultEmail
+        ? claude.systemDefaultEmail
+        : await labelFor(null),
     active: !accounts.some((x) => x.active)
   })
   return accounts
 }
 
-/** Makes Orca use this account for new agent launches (running agents keep theirs). */
-async function selectAccount(key: string): Promise<void> {
-  await run(ORCA_CLI, ['account', 'select', '--agent', 'claude', '--account', key])
-}
-
-async function readToken(service: string): Promise<string> {
+async function readToken(service: string, configDir: string | null): Promise<string> {
   let stdout: string
   try {
-    stdout = await run('security', ['find-generic-password', '-s', service, '-w'])
+    if (process.platform === 'darwin') {
+      stdout = await run('security', ['find-generic-password', '-s', service, '-w'])
+    } else {
+      // Windows/Linux: Claude Code keeps the login in <config dir>/.credentials.json
+      stdout = await readFile(join(configDir ?? join(homedir(), '.claude'), '.credentials.json'), 'utf8')
+    }
   } catch {
-    throw new Error('Claude Code login not found in Keychain')
+    throw new Error('Claude Code login not found')
   }
   try {
     const token = JSON.parse(stdout).claudeAiOauth?.accessToken
@@ -194,27 +207,32 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   }
 
-  async function currentAccount(): Promise<{ all: Account[]; current: Account }> {
+  /** The account whose numbers the bars hold, so they are never shown under another one. */
+  let shownKey: string | undefined
+
+  async function currentAccount(): Promise<Account> {
     const all = await listAccounts()
-    return { all, current: all.find((a) => a.active) ?? all[all.length - 1] }
+    return all.find((a) => a.active) ?? all[all.length - 1]
   }
 
-  async function showAccount(all: Account[], current: Account) {
-    const lines = all.map((a) => `${a === current ? '▶' : '·'} ${a.label}`)
+  async function showAccount(current: Account) {
+    if (shownKey !== undefined && shownKey !== current.key) {
+      await Promise.all([show('five', { text: '5h …' }), show('seven', { text: '7d …' })])
+    }
+    shownKey = current.key
     return show('account', {
-      text: current.label,
-      tooltip: [...lines, 'Click to switch Orca to the next account (applies to new agent launches)']
-        .join(' | ')
-        .slice(0, 256),
+      text: current.label.slice(0, 64),
+      tone: 'neutral',
+      tooltip: `Orca is using ${current.label} | Updated ${updated()} · click to refresh`.slice(0, 256),
       visible: true
     })
   }
 
   async function refresh(): Promise<number> {
     try {
-      const { all, current } = await currentAccount()
-      await showAccount(all, current)
-      const usage = await fetchUsage(await readToken(current.service))
+      const current = await currentAccount()
+      await showAccount(current)
+      const usage = await fetchUsage(await readToken(current.service, current.configDir))
       const opus = pct(usage.seven_day_opus)
       const sonnet = pct(usage.seven_day_sonnet)
       const weekly = [
@@ -232,31 +250,29 @@ export default function activate(orca: OrcaWorkerApi): void {
       const msg = e instanceof Error ? e.message : String(e)
       orca.log(`refresh failed (${failures}): ${msg}`)
       const tooltip = `Claude usage unavailable: ${msg}`.slice(0, 256)
-      await Promise.all([show('five', { tone: 'warning', tooltip }), show('seven', { tone: 'warning', tooltip })])
+      await Promise.all(['account', 'five', 'seven'].map((id) => show(id, { tone: 'warning', tooltip })))
       if (e instanceof RateLimited) return Math.min(e.retryAfterMs, MAX_BACKOFF_MS)
       return Math.min(POLL_MS * 2 ** Math.min(failures, 3), MAX_BACKOFF_MS)
     }
   }
 
-  async function loop(): Promise<void> {
-    if (stopped) return
-    const next = await refresh()
-    if (!stopped) timer = setTimeout(loop, next)
+  let running: Promise<void> | undefined
+
+  /** Refreshes now and schedules the next poll; a click during a refresh joins it. */
+  function loop(): Promise<void> {
+    if (timer) clearTimeout(timer)
+    if (stopped) return Promise.resolve()
+    running ??= refresh()
+      .then((next) => {
+        if (!stopped) timer = setTimeout(loop, next)
+      })
+      .finally(() => {
+        running = undefined
+      })
+    return running
   }
 
-  /** Switches Orca itself to the next Claude account, wrapping around. */
-  orca.commands.register('usage.switch', async () => {
-    const { all, current } = await currentAccount()
-    const next = all[(all.indexOf(current) + 1) % all.length]
-    if (next === current) return 'Only one Claude account is available'
-    await selectAccount(next.key)
-    if (timer) clearTimeout(timer)
-    await loop()
-    return `Orca now uses ${next.label}`
-  })
-
   orca.commands.register('usage.refresh', async () => {
-    if (timer) clearTimeout(timer)
     await loop()
     return 'Claude usage refreshed'
   })
